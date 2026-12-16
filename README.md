@@ -80,17 +80,23 @@ In an earlier version-10 production test, an 8 MiB direct read went from 32.2 MB
 
 The Optane was moved from JMS583 to RTL9210 after safely disabling and detaching the live version-11 cache. UASP provided better queued random-read throughput, but both bridges experienced SCSI command timeouts during UAS initialization. The RTL9210 also encountered initialization failures on the other USB controller. BOT was retained for the new production configuration.
 
-| Local direct read | Original JMS583 BOT, 120 KiB limit | RTL9210 BOT, 1024 KiB limit |
-| --- | ---: | ---: |
-| Sequential 1 MiB, QD1 | 231 MiB/s | 307 MiB/s |
-| Random 64 KiB, QD1 | 180 MiB/s | 199 MiB/s |
-| Random 64 KiB, QD8 | 190 MiB/s | 212 MiB/s |
+Local direct-read throughput (MiB/s):
 
-The sequential result increased by 32.9%. These were short raw SSD read tests (the tuned 64 KiB tests ran for 30 seconds), not SMB or application benchmarks. A subsequent full-device read sustained 304 MiB/s across 13.4 GiB with no reported I/O errors.
+| Workload | JMS583 BOT (120 KiB) | JMS583 UAS (512 KiB) | RTL9210 BOT (120 KiB) | RTL9210 UAS (512 KiB) | RTL9210 BOT (1024 KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sequential 1 MiB, QD1 | 231 | 286 | 246 | 292 | 307 |
+| Random 4 KiB, QD1 | 30.6 | 42.3 | 30.7 | 41.9 | — |
+| Random 64 KiB, QD1 | 180 | 180 | 198 | 205 | 199 |
+| Random 4 KiB, QD8 | 31.1 | 128 | 31.0 | 135 | — |
+| Random 64 KiB, QD8 | 190 | 285 | 213 | 309 | 212 |
+
+Dash (—) = not retested at the tuned 1024 KiB limit. UAS results are retained as experimental performance references after initialization recovery, not as validated production configurations.
+
+Compared with the original JMS583 BOT configuration, the tuned RTL9210 BOT sequential result increased by 32.9%. These were short raw SSD read tests (the tuned 64 KiB tests ran for 30 seconds), not SMB or application benchmarks. A subsequent full-device read sustained 304 MiB/s across 13.4 GiB with no reported I/O errors.
 
 The existing runtime SCSI transfer limit was raised from 120 KiB to 1024 KiB without rebuilding the kernel. After the version-11 cache was recreated, both the cache mapping and the filesystem-facing LV reported 1024 KiB, compared with 120 KiB previously and 1280 KiB without the cache. This is an 8.53-fold increase in maximum request size, not throughput. The new configuration passed initial topology, RAID and error-counter checks; sustained cache use and long-term stability remain to be verified. The runtime adjustment is not persistent across reconnects/reboots.
 
-See the [detailed USB transport and tuning results](docs/usb-transport-2026-12-16.md) for the complete comparison, initialization failure evidence, and validation limits.
+See the [detailed USB transport and tuning results](docs/usb-transport-2026-12-16.md) for all workload results, IOPS, mean latency, P99/P99.9 completion latency, observed maximum latency, fio CPU utilization, initialization failure evidence and validation limits.
 
 ## Safety and limitations
 
