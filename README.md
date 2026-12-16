@@ -13,6 +13,7 @@ An experimental, documentation-only project demonstrating read caching on a Syno
 - Enable and disable a USB SSD in WRITE_AROUND mode, and restore the original linear mapping.
 - Keep persistent LVM metadata unchanged. The design does not rely on making DSM believe the USB SSD is an internal drive.
 - Improve cache utilization by selecting the existing block-level hash mapping (cache format/version 11), without rebuilding the driver.
+- Compare USB mass-storage transports and bridge chips, then reduce the BOT transfer-size bottleneck with an existing runtime SCSI queue control.
 
 ## Architecture
 
@@ -36,14 +37,14 @@ The original logical volume remains the filesystem-facing device. The additional
 | Kernel | 4.4.302+ |
 | Origin | Mounted Btrfs volume on LVM and RAID5, approximately 7 TiB |
 | Cache device | USB-connected Intel Optane (16 GB nominal) |
-| USB enclosure bridge | JMicron JMS583 (USB ID 152d:0583), SuperSpeed 5 Gbit/s, USB mass-storage/BOT |
+| USB enclosure bridge | Originally JMicron JMS583 (152d:0583); as of 2026-12-16, Realtek RTL9210 (0bda:9210), SuperSpeed 5 Gbit/s, BOT, runtime 1024 KiB maximum transfer |
 | Network | SMB Multichannel enabled on the DS418's dual Gigabit Ethernet interfaces |
 | Mode | WRITE_AROUND |
 | Usable cache | 13.375 GiB |
 | Block size / associativity | 64 KiB / 512 |
 | Cache format | Version 11, hash mapping 1, LRU |
 
-Only this hardware/DSM combination was tested in production. The architecture may be applicable elsewhere, but other NAS models, kernel ABIs and volume layouts require independent validation.
+Only this NAS/DSM combination and the specific tested enclosures were used in production. The architecture may be applicable elsewhere, but other NAS models, kernel ABIs and volume layouts require independent validation.
 
 ## Results
 
@@ -75,11 +76,27 @@ At a similar cache occupancy, the standard deviation decreased by approximately 
 
 In an earlier version-10 production test, an 8 MiB direct read went from 32.2 MB/s on the first pass to 120 MB/s on the second, with no additional origin reads on the second pass and identical data. The practical workload included repeated reads of many small, mixed files, including files on the order of several hundred KiB. The set-utilization and replacement statistics above are block-layer measurements; no application-level speedup is claimed. A generic SMB disk benchmark did not consistently improve. Cold cache misses, the USB bridge's I/O limits, network configuration, and RAM/client caching all matter. SMB Multichannel was enabled in the reference environment; the direct-I/O test was local to the NAS, not a network throughput measurement.
 
+### USB transport and transfer-size follow-up (2026-12-16)
+
+The Optane was moved from JMS583 to RTL9210 after safely disabling and detaching the live version-11 cache. UASP provided better queued random-read throughput, but both bridges experienced SCSI command timeouts during UAS initialization. The RTL9210 also encountered initialization failures on the other USB controller. BOT was retained for the new production configuration.
+
+| Local direct read | Original JMS583 BOT, 120 KiB limit | RTL9210 BOT, 1024 KiB limit |
+| --- | ---: | ---: |
+| Sequential 1 MiB, QD1 | 231 MiB/s | 307 MiB/s |
+| Random 64 KiB, QD1 | 180 MiB/s | 199 MiB/s |
+| Random 64 KiB, QD8 | 190 MiB/s | 212 MiB/s |
+
+The sequential result increased by 32.9%. These were short raw SSD read tests (the tuned 64 KiB tests ran for 30 seconds), not SMB or application benchmarks. A subsequent full-device read sustained 304 MiB/s across 13.4 GiB with no reported I/O errors.
+
+The existing runtime SCSI transfer limit was raised from 120 KiB to 1024 KiB without rebuilding the kernel. After the version-11 cache was recreated, both the cache mapping and the filesystem-facing LV reported 1024 KiB, compared with 120 KiB previously and 1280 KiB without the cache. This is an 8.53-fold increase in maximum request size, not throughput. The new configuration passed initial topology, RAID and error-counter checks; sustained cache use and long-term stability remain to be verified. The runtime adjustment is not persistent across reconnects/reboots.
+
+See the [detailed USB transport and tuning results](docs/usb-transport-2026-12-16.md) for the complete comparison, initialization failure evidence, and validation limits.
+
 ## Safety and limitations
 
 This modifies the live block-device path of a mounted filesystem. A mistake can cause data corruption, inaccessible volumes or a NAS-wide hang. Use an isolated test environment and a verified, independently restorable backup before considering any deployment.
 
-The private reference implementation used explicit topology checks, identity and geometry validation, an exclusive operation lock, a durable command journal, and a fail-closed state machine. DUMMY attach/detach and version-10 cache disable/detach were tested on the live volume. Version-11 enable and data comparisons passed in production; version-11 disable was tested in the lab. SSD I/O error fallback and idle USB removal were tested in controlled labs, not all possible transport failures. Unexpected power loss, reboot recovery and long-term stability are not established.
+The private reference implementation used explicit topology checks, identity and geometry validation, an exclusive operation lock, a durable command journal, and a fail-closed state machine. DUMMY attach/detach and version-10 and version-11 cache enable/disable/detach were tested on the live volume. Version-11 data comparisons passed in the earlier production configuration; the RTL9210/1024 KiB configuration passed the initial structural and counter checks on 2026-12-16, not a new full data-integrity test. SSD I/O error fallback and idle USB removal were tested in controlled labs, not all possible transport failures. Unexpected power loss, reboot recovery and long-term stability are not established.
 
 No automatic startup or automatic recovery is provided. Restore the original mapping before planned DSM updates or storage reconfiguration. Do not assume that DSM's storage manager understands this extra layer.
 
