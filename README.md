@@ -98,6 +98,26 @@ The existing runtime SCSI transfer limit was raised from 120 KiB to 1024 KiB wit
 
 See the [detailed USB transport and tuning results](docs/usb-transport-2026-12-16.md) for all workload results, IOPS, mean latency, P99/P99.9 completion latency, observed maximum latency, fio CPU utilization, initialization failure evidence and validation limits.
 
+### Sequential bypass and repeated-read validation (2026-12-17)
+
+A sequential-access bypass threshold of **1024 KiB** was adopted for the version-11 WRITE_AROUND cache. In separate cold-like sequential transfers, the origin read approximately 1045.3 MiB with nearly the same amount written to the SSD at a zero threshold; at 1024 KiB, approximately 786.3 MiB of origin reads produced only 2.9 MiB of SSD writes. The files and transfer sizes differed, so this is evidence of reduced cache population, not a matched throughput A/B test. In single-run 2 GiB SMB benchmarks, sequential 1 MiB Q8T1 read throughput was 159.13 MB/s at the zero threshold, 173.44 MB/s when detached, and 193.13 MB/s with the new threshold.
+
+A local 4 KiB QD1 direct-I/O test repeated the same 8192 read requests on a 512 MiB test file. The first pass achieved 242 IOPS; the third reached 5914 IOPS (**24.4×**) with 100% interval cache hits and no additional origin reads. The first pass already included some hits; this is not a cache-disabled A/B test.
+
+Separate read-only SMB random-read tests used approximately 1 GiB files, QD1, 30 seconds per pass, and five passes without explicitly dropping the server page cache:
+
+| Request size | First pass (MiB/s) | Fifth pass (MiB/s) | Best pass (MiB/s) | Best / first IOPS |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB, sample A | 0.53 | 3.60 | 3.60 | 6.82× |
+| 4 KiB, sample B | 0.56 | 4.08 | 4.08 | 7.33× |
+| 64 KiB | 5.94 | 30.25 | 30.25 | 5.10× |
+| 256 KiB | 12.51 | 59.59 | 59.67 | 4.77× |
+| 512 KiB | 21.35 | 63.38 | 71.46 | 3.35× |
+
+The final measured intervals for 256 and 512 KiB recorded cache-layer hit rates of 99.52% and 96.38%, respectively. The SMB improvements include server RAM caching and other parts of the I/O path; they must not be attributed exclusively to the SSD. At the end of testing, occupancy was 68.02%, with zero replacements and reported HDD/SSD I/O errors. Saturation, long-term stability, and a real disable/re-enable cycle after the management-policy update remain to be validated.
+
+See the [detailed validation record (Japanese)](docs/cache-performance-2026-12-17.ja.md) for all five passes, latency and counter results, policy changes, write-path observations, and limitations.
+
 ## Safety and limitations
 
 This modifies the live block-device path of a mounted filesystem. A mistake can cause data corruption, inaccessible volumes or a NAS-wide hang. Use an isolated test environment and a verified, independently restorable backup before considering any deployment.
