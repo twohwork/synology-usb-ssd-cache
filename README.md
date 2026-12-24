@@ -36,11 +36,11 @@ The original logical volume remains the filesystem-facing device. The additional
 | DSM | 7.2.1-69057 Update 14 |
 | Kernel | 4.4.302+ |
 | Origin | Mounted Btrfs volume on LVM and RAID5, approximately 7 TiB |
-| Cache device | USB-connected Intel Optane (16 GB nominal) |
-| USB enclosure bridge | Originally JMicron JMS583 (152d:0583); as of 2026-12-16, Realtek RTL9210 (0bda:9210), SuperSpeed 5 Gbit/s, BOT, runtime 1024 KiB maximum transfer |
+| Cache device | USB-connected Intel Optane (16 GB nominal); since 2026-12-24, two SSDs in a Device Mapper stripe |
+| USB enclosure bridge | Originally JMicron JMS583 (152d:0583); from 2026-12-16, Realtek RTL9210 (0bda:9210); since 2026-12-24, two RTL9210C enclosures via a GL3510 hub. SuperSpeed 5 Gbit/s, BOT, runtime 1024 KiB maximum transfer |
 | Network | SMB Multichannel enabled on the DS418's dual Gigabit Ethernet interfaces |
 | Mode | WRITE_AROUND |
-| Usable cache | 13.375 GiB |
+| Usable cache | Originally 13.375 GiB; since 2026-12-24, 26.750 GiB |
 | Block size / associativity | 64 KiB / 512 |
 | Cache format | Version 11, hash mapping 1, LRU |
 
@@ -114,9 +114,48 @@ Separate read-only SMB random-read tests used approximately 1 GiB files, QD1, 30
 | 256 KiB | 12.51 | 59.59 | 59.67 | 4.77× |
 | 512 KiB | 21.35 | 63.38 | 71.46 | 3.35× |
 
-The final measured intervals for 256 and 512 KiB recorded cache-layer hit rates of 99.52% and 96.38%, respectively. The SMB improvements include server RAM caching and other parts of the I/O path; they must not be attributed exclusively to the SSD. At the end of testing, occupancy was 68.02%, with zero replacements and reported HDD/SSD I/O errors. Saturation, long-term stability, and a real disable/re-enable cycle after the management-policy update remain to be validated.
+The final measured intervals for 256 and 512 KiB recorded cache-layer hit rates of 99.52% and 96.38%, respectively. The SMB improvements include server RAM caching and other parts of the I/O path; they must not be attributed exclusively to the SSD. At the end of testing, occupancy was 68.02%, with zero replacements and reported HDD/SSD I/O errors. At that date, saturation, long-term stability and a real disable/re-enable cycle after the management-policy update remained to be validated; see the 2026-12-24 follow-up below.
 
 See the [detailed validation record (Japanese)](docs/cache-performance-2026-12-17.ja.md) for all five passes, latency and counter results, policy changes, write-path observations, and limitations.
+
+### Dual-Optane RAID0 backend and stripe-size selection (2026-12-24)
+
+The reference configuration was expanded to **two 16 GB nominal Optane SSDs**, each in an RTL9210C enclosure, connected through a GL3510 SuperSpeed USB hub. Linux Device Mapper's `striped` target aggregates the two SSDs into one cache device; this is not hardware RAID or an mdadm array. The HDD RAID5 origin and filesystem-facing LV were unchanged. BOT was retained, with the runtime maximum transfer size of both USB devices verified at 1024 KiB.
+
+The usable cache doubled from 13.375 to **26.750 GiB** (438,272 × 64 KiB, 856 sets), retaining WRITE_AROUND, version 11, hash mapping 1, associativity 512 and a 1024 KiB sequential bypass threshold. The selected stripe unit is **64 KiB per member** (128 KiB full stripe).
+
+In NAS-local direct read tests at the initial 120 KiB transfer limit, 4 KiB QD32 throughput increased from 30.7 MiB/s on one SSD (7,854 IOPS) to 59.8 MiB/s on the striped device (approximately 15,300 IOPS). Single-outstanding 4 KiB read throughput remained close to the single SSD result. Raising the transfer limit to 1024 KiB subsequently improved sequential 1 MiB QD1 reads from 206 to 273 MiB/s on the single SSD and from 243 to 280 MiB/s on the stripe.
+
+With the production cache disabled, the same two SSDs and test range were used to compare 64 KiB and 32 KiB stripe units at the 1024 KiB runtime limit. Each raw read test ran for 15 seconds with one job and direct I/O:
+
+| Workload | 64 KiB stripe (MiB/s) | 32 KiB stripe (MiB/s) | 32 KiB change vs. 64 KiB |
+| --- | ---: | ---: | ---: |
+| Sequential 1 MiB QD1 | 283 | 279 | −1.4% |
+| Random 4 KiB QD1 | 29.2 | 29.2 | 0.0% |
+| Random 4 KiB QD32 | 60.1 | 60.0 | −0.2% |
+| Random 64 KiB QD1 | 162 | 173 | +6.8% |
+| Random 64 KiB QD16 | 284 | 246 | −13.4% |
+
+**Why 64 KiB was retained:** an aligned full 64 KiB cache-block request fits in one member's stripe unit, while independent requests can be distributed across the two devices. At 32 KiB, aligned 64 KiB requests are split across both members; the modest QD1 benefit came with lower high-concurrency throughput and higher mean latency at QD16 (4.065 vs. 3.510 ms). Additional lower-level I/O and shared USB/host resources are plausible contributors, not proven individual bottlenecks. The measurements are single short runs at the raw device layer, not proof of a universal optimum or a matched SMB comparison.
+
+Before deployment, a 30-minute 64 KiB QD16 mixed read/write stress test achieved 184 MiB/s read and 79.0 MiB/s write with zero reported errors; 4 GiB write/readback verification passed before and after. An isolated 32 GiB loop-backed origin was used to verify cache fills, repeated reads, writearound overwrite consistency, full occupancy, 86,016 replacements at saturation, 1024 KiB sequential bypass, and post-disable data consistency. A 32 MiB repeated-read test produced 512/512 hits on the second read with no additional origin reads. These tests are not a complete integrity scan or fault-injection test of the two-device cache.
+
+Read-only SMB random reads on the production 64 KiB stripe configuration (one thread, QD1, 30 seconds per pass) produced the following results:
+
+| Request size | Pass 1 (MiB/s) | Pass 2 (MiB/s) | Pass 5 (MiB/s) |
+| --- | ---: | ---: | ---: |
+| 4 KiB | 0.62 | 1.38 | — |
+| 64 KiB | 5.81 | 9.77 | 38.67 |
+| 256 KiB | 17.47 | 73.46 | — |
+| 512 KiB | 21.12 | 66.85 | — |
+
+Dash (—) = not measured. The 64 KiB fifth pass exceeded the previous single-device observation of 30.25 MiB/s, but the files, cache state and background workloads were not controlled across configurations. These results include server RAM caching and do not establish the RAID0-only speedup. A separate 4 KiB QD32 SMB read reached 2.36 MiB/s at 52.840 ms mean latency, illustrating that raw SSD throughput is not end-to-end SMB performance.
+
+The updated private manager passed simulated RAID state-transition, invalid-state rejection and interruption tests. Production enable, disable and re-enable with the final 64 KiB stripe succeeded. The final snapshot reported both stripe members active (AA), the intended geometry and policies, zero reported Flashcache I/O errors or dirty writeback, zero Btrfs device error counters, and a healthy idle origin RAID5. The recreated cache was empty at that snapshot; no new hit rate was available yet.
+
+There is no redundancy on the cache side; either SSD or the shared hub can fail, and WRITE_AROUND does not guarantee uninterrupted access on USB failure. Unexpected disconnects, power loss, reboot recovery and sustained production stability of this configuration remain unverified. No automatic startup or recovery is implemented.
+
+See the [detailed RAID0 validation record (Japanese)](docs/raid0-validation-2026-12-24.ja.md) for the full measurements, test methodology, data checks, selection rationale and limitations.
 
 ## Safety and limitations
 
