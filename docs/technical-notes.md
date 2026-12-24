@@ -69,7 +69,7 @@ An interrupted transition needs an exact state-specific recovery plan. Do not bl
 
 ## 4. Cache geometry and hash mapping
 
-Reference geometry: 13,696 MiB = 13.375 GiB, 64 KiB per block, 219,136 blocks, 512 ways per set, 428 sets. LRU was retained. The source's cache version is a configuration/format identifier, not the kernel module release number.
+Original single-SSD reference geometry: 13,696 MiB = 13.375 GiB, 64 KiB per block, 219,136 blocks, 512 ways per set, 428 sets. LRU was retained. The source's cache version is a configuration/format identifier, not the kernel module release number.
 
 In `flashcache_main.c`, `hash_block()` implements these choices:
 
@@ -112,6 +112,14 @@ Before live deployment, the reference used isolated loop-backed origins, control
 The observed SHA-256 comparisons and zero Btrfs error counters are useful regression evidence, **not** a complete filesystem scrub or proof of crash consistency. The data-inclusive backup integrity check and file access check preceded deployment; the backup disk was then disconnected. Keep a restorable independent backup.
 
 Unresolved: long-term operation (including the new RTL9210/1024 KiB configuration), all USB failure modes (especially hangs under I/O), power loss, shutdown/reboot reconciliation, DSM updates, other NAS models and full-cache behavior. Live version-11 disable/detach passed on 2026-12-16; the initial checks after re-enabling the cache were not a complete data-integrity or long-duration test. Automatic startup is intentionally absent. A clean restart is intended to return to the standard mapping, not to reuse the previous cache; this was not yet verified after the final deployment.
+
+### 2026-12-24: striped two-device backend
+
+The cache backend was expanded to two USB-connected Optane SSDs through a GL3510 hub using the existing Device Mapper `striped` target. The cache target accepts the resulting logical block device as a single SSD backend; no mdadm array or Flashcache source change was needed. The original data RAID5/LVM and filesystem-facing range were unchanged. The new geometry is 27,392 MiB (26.750 GiB), 438,272 × 64 KiB blocks, 512 ways per set, 856 sets, version 11, hash mapping 1 and a 1024 KiB sequential bypass threshold. The selected stripe unit is 64 KiB per member (128 KiB full stripe).
+
+The reference manager now validates both USB member identities and physical paths, exact striped geometry and DM dependencies, and includes creation/removal of the stripe in its journaled enable/disable transitions. Validate both devices' runtime queue limits after any reconnect. A duplicated USB bridge serial alone is not sufficient identity evidence. The stripe is removed only after the cache no longer holds it. A complete failure or unexpected disconnect of either member or the shared hub has not been tested in this configuration; RAID0 is not redundant, even when the original data resides on the WRITE_AROUND origin.
+
+The isolated tests reached full cache occupancy and exercised replacements, data comparisons, overwrite consistency, sequential bypass and normal disable. Live enable, disable and re-enable passed structural checks; zero reported error counters are not proof of full integrity or crash tolerance. For the performance comparison, 64 KiB versus 32 KiB stripe selection, and validation limits, see the [2026-12-24 record (Japanese)](raid0-validation-2026-12-24.ja.md) and [English overview](../README.md#dual-optane-raid0-backend-and-stripe-size-selection-2026-12-24).
 
 ## 7. AI-assisted reproduction
 
